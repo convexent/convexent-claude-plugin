@@ -15,7 +15,7 @@ The `convexent` CLI is a thin HTTP client for the Convexent API. Calculation,
 validation, Excel generation and AI work all happen on the server, so the CLI
 needs the binary on PATH **and** network access to `api.convexent.com`.
 
-Written for CLI **0.6.0**. If `convexent --version` prints something older,
+Written for CLI **0.7.0**. If `convexent --version` prints something older,
 upgrade first (`npm install -g convexent@latest`); flags below may not exist.
 
 ## 1. Preflight
@@ -93,12 +93,14 @@ Every change to a model goes through this loop. Never hand-edit by array index.
 
 ```bash
 ID=<model-id>
+SNAP=$(convexent model audit $ID --output json | jq -r '.[0].id')  # the snapshot you're editing
 convexent model get $ID --full-json > spec.json       # 1. the whole spec
 #  2. edit spec.json in a script, finding nodes by `id` (never by array position)
 convexent model validate $ID --spec spec.json         # 3. must report 0 validator failures
-convexent model save $ID --spec spec.json             # 4. full-spec replace
-convexent model calculate $ID --output json > out.json  # 5. check the numbers (§8)
-convexent model test $ID                              # 6. the model's own tests; exit 1 = a test failed
+convexent model diff $ID --spec spec.json             # 4. only the changes you meant
+convexent model calculate $ID --spec spec.json --metrics revenue,cash  # 5. check the numbers before saving (§8)
+convexent model save $ID --spec spec.json --if-snapshot $SNAP  # 6. full-spec replace; read the receipt
+convexent model test $ID                              # 7. the model's own tests; exit 1 = a test failed
 ```
 
 - `--spec -` reads the spec from stdin on `validate`, `save` and `model create`.
@@ -106,12 +108,25 @@ convexent model test $ID                              # 6. the model's own tests
   trip is clean.
 - **Validate before every save.** `validate` exits 6 on a broken spec and lists
   each failure in `validator_results` (`name`, `severity`, `message`). Its
-  `warnings` are prose: read them, but they don't block a save. Some warnings
-  say "[Error n]" and still aren't blocking; judge whether the edit caused them.
-- **Calculate before reporting success.** Today a draft can't be calculated
-  without saving it; `calculate --spec` (draft calculate) is planned for CLI
-  0.7.0. Until then, save, calculate, and if it's wrong, fix and save again or
-  restore (below).
+  `warning_findings` has one item per warning (`code`, `message`, `node_ids`,
+  `suggested_fix`); on an older server only the prose `warnings` come back.
+  Warnings don't block a save. Judge whether your edit caused one, and say so.
+- **Calculate the draft before saving.** `calculate --spec` runs the unsaved
+  spec and never writes it. `--metrics a,b` returns just those metrics (unknown
+  ids exit 6), which keeps the output small.
+- **Save with `--if-snapshot`.** If someone else saved the model after you read
+  it, the save is refused with exit 8 and nothing is written. Read the model
+  again, redo your edit on the new spec, and save. Never retry the same file.
+- **Read the save receipt.** `save` runs the same checks as `validate` and
+  refuses a failing spec (exit 6). Its output gives:
+  - `save.snapshot_id`: pass this to `--if-snapshot` on your next save.
+  - `save.change_count`, and `changed: false` when nothing changed.
+  - `save.pruned`: assumptions or metrics the save removed because nothing
+    referenced them. If one was meant to stay, re-add it and save again.
+  - `validation_warnings`.
+
+  If the output has `notes`, the server is older than the CLI. The full checks
+  didn't run, so run `validate` yourself.
 - **Run `model test` after a structural change** when the model has tests
   (`models[0].tests`). Report a failing test to the user even if it failed before
   your edit; say which.
@@ -295,10 +310,12 @@ no prompt-only create. `--documents` and `--from-extractions` can't be combined.
 | 5 | permission denied | check `auth status` shows the right org |
 | 6 | invalid input / spec | fix what `validator_results` names |
 | 7 | job failed | `convexent job get <job-id>` |
+| 8 | the model changed since you read it (`save --if-snapshot`/`--if-updated-at`) | get it again, redo the edit, save |
 
 "No ConvexBook matches the given query." means the model doesn't exist **or
-belongs to a different org** than the one you're signed in to. In 0.6.0 this
-exits 1, not 4. Check `auth status` and `CONVEXENT_CONFIG_DIR` first.
+belongs to a different org** than the one you're signed in to. Some commands
+exit 1 for it rather than 4. Check `auth status` (and the profile or
+`CONVEXENT_CONFIG_DIR` you're using) first.
 
 When something breaks, before asking the user: `convexent --version` →
 `convexent auth status` → `convexent project list` (can you read at all?) →
