@@ -1,77 +1,82 @@
 # Convexent Claude Code Plugin
 
-A config-only Claude Code plugin that gives AI agents access to Convexent financial modeling via the `convexent` CLI.
+Teaches Claude Code (and, through the build outputs, claude.ai and other agents)
+to work with Convexent financial models through the `convexent` CLI.
 
-## What this does
+## What's included
 
-This repo contains agent instructions (`CLAUDE.md`) and slash command skills that teach Claude Code how to use the `convexent` CLI to build, inspect, edit, and analyze financial models. No code — just configuration.
+| Part | What it does |
+|---|---|
+| `skills/convexent/SKILL.md` | The one skill: install, sign in, the main loop (get → validate → save → calculate → test), the spec format, balance-sheet rules, gotchas, exit codes. Loaded automatically when a task involves Convexent. |
+| `/convexent:model-create` | Create a model from documents or from a spec |
+| `/convexent:model-export` | Download a model as an Excel workbook |
+| `hooks/` | At session start, at most once a day, says when the CLI or this plugin is behind the published version |
+| `scripts/build.sh` | Builds `dist/convexent-skill.zip` (claude.ai) and `dist/AGENTS.md` (ChatGPT, Codex, others) from the same `SKILL.md` |
+
+Edit `skills/convexent/SKILL.md` only; the other outputs are generated from it.
 
 ## Prerequisites
 
-- [Claude Code](https://claude.com/claude-code) installed
-- `convexent` CLI installed (`npm install -g convexent`)
-- A Convexent API key or account
+- [Claude Code](https://claude.com/claude-code)
+- The CLI: `npm install -g convexent` (0.6.0 or later)
+- A Convexent account
 
-### Cowork / Cloud environments
+In Cowork, add `npm install -g convexent` to the environment's setup script.
 
-Add this to your environment's **setup script** in the Cowork web UI:
+## Install
 
 ```bash
-npm install -g convexent
+claude plugin marketplace add https://github.com/convexent/convexent-claude-plugin.git
+claude plugin install convexent@convexent
 ```
 
-This runs before Claude Code launches and makes the CLI available in the session.
-
-## Installation
-
-Add this repo as a Claude Code project dependency. In your project's `.claude/settings.json`:
+Or for everyone on a project, in `.claude/settings.json`:
 
 ```json
 {
-  "enabledPlugins": {
-    "convexent@convexent": true
-  },
+  "enabledPlugins": { "convexent@convexent": true },
   "extraKnownMarketplaces": {
     "convexent": {
-      "source": {
-        "source": "git",
-        "url": "https://github.com/convexent/convexent-claude-plugin.git"
-      }
+      "source": { "source": "git", "url": "https://github.com/convexent/convexent-claude-plugin.git" },
+      "autoUpdate": true
     }
   }
 }
 ```
 
-## What's included
+## Keep it up to date
 
-### `CLAUDE.md`
-Agent instructions with:
-- CLI setup and auth guidance
-- Full command reference card
-- Output format tips (JSON parsing with jq)
-- Important API patterns and gotchas
-- Exit code reference
+Claude Code doesn't auto-update third-party marketplaces unless you turn it on.
+With it on, Claude Code refreshes the marketplace and its installed plugins at
+startup. Either:
 
-### Skills (slash commands)
+- run `/plugin`, open **Marketplaces → convexent**, and choose **Enable auto-update**, or
+- set `"autoUpdate": true` on the `convexent` entry under `extraKnownMarketplaces`
+  in your settings (as above).
 
-| Skill | Command | Description |
-|-------|---------|-------------|
-| `/convexent-help` | `/convexent-help [topic]` | CLI reference — command tree, workflow guides |
-| `/model-edit` | `/model-edit <id> <instruction>` | Full AI edit workflow: propose → apply → verify |
-| `/model-analyze` | `/model-analyze <id> <question>` | AI scenario analysis with follow-up support |
+To update by hand: `claude plugin marketplace update convexent && claude plugin update convexent@convexent`,
+then restart Claude Code. The session-start notice tells you when either the
+plugin or the CLI is behind.
 
-## Auth setup
-
-Before using the CLI, authenticate:
+## Sign in
 
 ```bash
-# Browser-based login (interactive)
-convexent auth login
-
-# Or set an API key directly
-convexent auth set-token sm_your_api_key
-convexent auth set-url https://api.convexent.com  # if not default
-convexent auth status
+convexent auth login            # a person at a terminal
+convexent auth login-start      # an agent: prints a URL and code to approve,
+convexent auth login-status --session <id>   # then poll until approved
+op read 'op://Vault/Item/credential' | convexent auth set-token --stdin   # automation
 ```
 
-For Cowork environments, you can also set `CONVEXENT_API_KEY` as an environment variable in the Cowork environment config.
+Never pass an API key as an argument or paste it into a chat. The CLI does not
+read `CONVEXENT_API_KEY`. For several orgs, give each its own
+`CONVEXENT_CONFIG_DIR`.
+
+## claude.ai and other agents
+
+```bash
+sh scripts/build.sh
+```
+
+- Upload `dist/convexent-skill.zip` in claude.ai under Settings → Capabilities → Skills.
+- Put `dist/AGENTS.md` where your agent reads instructions (for Codex and
+  ChatGPT projects, an `AGENTS.md` at the project root).

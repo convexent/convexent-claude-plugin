@@ -1,70 +1,56 @@
 ---
-description: Create a Convexent model from a prompt or uploaded document
-argument-hint: <prompt or document path> [--name "..."] [--project <id>]
+description: Create a Convexent model from source documents or from a spec
+argument-hint: <document path(s) or spec.json> [--name "..."] [--project <id>]
 ---
 
 # Model Create
 
-Create a new Convexent financial model. Two paths:
-
-- **From a text prompt** — describe the model you want.
-- **From a document** — point at a financial statement, deck, or spreadsheet, and the CLI uploads, extracts, and builds the model in one step.
+Create a new Convexent model. Follow the `convexent` skill for sign-in, the
+spec format and the main loop.
 
 ## Arguments
 
-- `$ARGUMENTS` — Required. Either a freeform description of the model or a path to a source document. May include `--name "..."` and `--project <id>`.
-  - Examples:
-    - `SaaS revenue model with ARR, churn, and 20% expansion`
-    - `~/Documents/q3-financials.xlsx --name "Q3 Acquisition Target"`
+- `$ARGUMENTS` — a source document (PDF, Excel or PowerPoint, up to 20 MB), a
+  spec JSON file, or a description of the model plus a document. May include
+  `--name "..."` and `--project <id>`.
+  - `~/Documents/q3-financials.xlsx --name "Q3 target"`
+  - `spec.json --name "Kin plan copy"`
 
 ## Instructions
 
-### 1. Parse arguments
+1. **Pick the path.**
+   - A document → build from it. Ask what kind of model to build if the user
+     didn't say; the CLI needs a `--prompt` with documents.
+   - A spec JSON file, or the user wants you to write the model → build from a spec.
+   - Only a description and no document → there is no prompt-only create. Write
+     a spec yourself (see the skill's spec section), validate it, and create from it.
 
-Decide whether `$ARGUMENTS` references a local file path (exists on disk) or is purely a description. Pull out any explicit `--name` / `--project` hints.
+2. **Project.** `--project` defaults to the organization's project. Only list
+   projects (`convexent project list`) if the user wants a different one.
 
-If `$ARGUMENTS` is empty, ask the user:
-- What do you want to model? (Or do you have a source document to base it on?)
-- Which project should it go in? (optional)
+3. **Create.**
 
-### 2. Confirm the project
+   ```bash
+   # From documents, one step
+   convexent model create --documents <path> --prompt "<what to build>" --name "<name>"
 
-If no project was given, run `convexent project list` and ask the user to pick one. If only one project exists, use it without prompting.
+   # From documents, inspecting the extraction first
+   convexent upload <path>
+   convexent extractions --status complete      # find its extraction; `convexent extraction <id>` shows it
+   convexent model create --from-extractions <upload-id> --prompt "<what to build>" --name "<name>"
 
-### 3. Create the model
+   # From a spec
+   convexent model validate new --spec spec.json
+   convexent model create --spec spec.json --name "<name>"
+   ```
 
-**Prompt-only:**
+   `--documents` and `--from-extractions` can't be combined; `--spec` can't be
+   combined with either or with `--prompt`, and needs `--name`. Builds from
+   documents are async; the CLI waits unless `--no-wait` is given.
 
-```bash
-convexent model create --prompt "<description>" --name "<name>" --project <project-id>
-```
+4. **Check it.** `convexent model calculate <id>`, then `convexent model test <id>`
+   if the model has tests.
 
-**From a document (one-step — recommended for most cases):**
-
-```bash
-convexent model create --documents <path> --prompt "<what to build from it>" --name "<name>" --project <project-id>
-```
-
-A `--prompt` is still required even with `--documents` — it tells the AI what *kind* of model to build from the source. If the user didn't give one, ask before creating.
-
-**From a document (two-step — when the user wants to inspect extractions first):**
-
-```bash
-convexent upload <path> --project <project-id>
-# capture the upload-id from the output, then:
-convexent model create --from-extractions <upload-id> --prompt "<guidance>" --project <project-id>
-```
-
-`--documents` and `--from-extractions` are mutually exclusive. Default to one-step unless the user has indicated they want to review extractions first.
-
-This is an async operation — the CLI polls until the job completes.
-
-### 4. Report
-
-Show the user:
-- The new model ID
-- The model name and project
-- Suggested next steps:
-  - `convexent model calculate <id>` to see initial metric values
-  - `/convexent:model-analyze <id> <question>` to ask scenario questions
-  - `/convexent:model-edit <id> <change>` to refine the structure
+5. **Report** the model id, name and project, and what the user can do next:
+   change it with the main loop, export it (`/convexent:model-export`), or ask
+   questions about it.
