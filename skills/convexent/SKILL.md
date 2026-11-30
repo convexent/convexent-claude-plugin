@@ -3,7 +3,8 @@ name: convexent
 description: >
   Build, edit, check and read Convexent financial models (ConvexBooks) with the
   `convexent` CLI: sign in, fetch a model's spec, edit it as JSON, validate,
-  save, calculate, run the model's tests, export to Excel, publish snapshots.
+  save, calculate, run the model's tests, export to Excel, publish snapshots,
+  read and add to the organization's account memory, and mark a plan of record.
   Use whenever the user mentions Convexent, a Convexent model or model id, a
   forecast/operating model/scenario they keep in Convexent, or asks to change
   assumptions, metrics, scenarios or actuals in one.
@@ -15,7 +16,7 @@ The `convexent` CLI is a thin HTTP client for the Convexent API. Calculation,
 validation, Excel generation and AI work all happen on the server, so the CLI
 needs the binary on PATH **and** network access to `api.convexent.com`.
 
-Written for CLI **0.7.0**. If `convexent --version` prints something older,
+Written for CLI **0.8.0**. If `convexent --version` prints something older,
 upgrade first (`npm install -g convexent@latest`); flags below may not exist.
 
 ## 1. Preflight
@@ -93,19 +94,24 @@ Every change to a model goes through this loop. Never hand-edit by array index.
 
 ```bash
 ID=<model-id>
-SNAP=$(convexent model audit $ID --output json | jq -r '.[0].id')  # the snapshot you're editing
-convexent model get $ID --full-json > spec.json       # 1. the whole spec
+convexent memory show                                 # 0. what this account has already learned (§4a)
+SNAP=$(convexent model get $ID --output json | jq -r .snapshot_id)  # the snapshot you're editing
+convexent model get $ID --full-json > spec.json       # 1. the whole spec (also prints "snapshot <id>" on stderr)
 #  2. edit spec.json in a script, finding nodes by `id` (never by array position)
 convexent model validate $ID --spec spec.json         # 3. must report 0 validator failures
 convexent model diff $ID --spec spec.json             # 4. only the changes you meant
 convexent model calculate $ID --spec spec.json --metrics revenue,cash  # 5. check the numbers before saving (§8)
-convexent model save $ID --spec spec.json --if-snapshot $SNAP  # 6. full-spec replace; read the receipt
+convexent model save $ID --spec spec.json --base $SNAP -m "<why>"  # 6. full-spec replace; read the receipt
 convexent model test $ID                              # 7. the model's own tests; exit 1 = a test failed
+convexent memory append --section Lessons "<what you learned>"     # 8. only if you learned something the next agent needs
 ```
 
 - `--spec -` reads the spec from stdin on `validate`, `save` and `model create`.
 - `get --full-json` prints exactly what `save --spec` accepts, so the round
   trip is clean.
+- **Take the base from `model get`.** `snapshot_id` is the model's newest
+  save (create, update or restore). Don't take the newest `model audit` entry:
+  History also lists reads, and a read is not a base.
 - **Validate before every save.** `validate` exits 6 on a broken spec and lists
   each failure in `validator_results` (`name`, `severity`, `message`). Its
   `warning_findings` has one item per warning (`code`, `message`, `node_ids`,
@@ -114,19 +120,28 @@ convexent model test $ID                              # 7. the model's own tests
 - **Calculate the draft before saving.** `calculate --spec` runs the unsaved
   spec and never writes it. `--metrics a,b` returns just those metrics (unknown
   ids exit 6), which keeps the output small.
-- **Save with `--if-snapshot`.** If someone else saved the model after you read
-  it, the save is refused with exit 8 and nothing is written. Read the model
-  again, redo your edit on the new spec, and save. Never retry the same file.
+- **Every save needs `--base` and `-m`.** `--base` is the snapshot your edit
+  started from; `-m` says why, in a sentence a person reading the model's
+  History will understand ("Q4 reforecast: churn 3% → 2.5% per Kim's 11/28
+  email"). Without either, the CLI refuses before sending anything (exit 2).
+  If someone saved after your base, the save is refused with exit 8, names who
+  saved and their message, and writes nothing. Get the model again, redo your
+  edit on the new spec, and save with the new base. Never retry the same file.
 - **Read the save receipt.** `save` runs the same checks as `validate` and
   refuses a failing spec (exit 6). Its output gives:
-  - `save.snapshot_id`: pass this to `--if-snapshot` on your next save.
+  - `save.snapshot_id`: the `--base` for your next save.
   - `save.change_count`, and `changed: false` when nothing changed.
   - `save.pruned`: assumptions or metrics the save removed because nothing
     referenced them. If one was meant to stay, re-add it and save again.
+  - `server_changes`: everything the server changed in what you sent (text
+    output: "The server changed N things in what you sent:", one path per
+    line). What is stored is the receipt's version, not your file: get the
+    model again before your next edit, and say so if a change matters.
   - `validation_warnings`.
 
-  If the output has `notes`, the server is older than the CLI. The full checks
-  didn't run, so run `validate` yourself.
+  If the output has `notes`, the server is older than the CLI. Act on what
+  they say (for example, run `validate` yourself when the full checks didn't
+  run).
 - **Run `model test` after a structural change** when the model has tests
   (`models[0].tests`). Report a failing test to the user even if it failed before
   your edit; say which.
@@ -134,15 +149,95 @@ convexent model test $ID                              # 7. the model's own tests
 Undo, as a last resort:
 
 ```bash
-convexent model audit $ID                           # change history, newest first
+convexent model audit $ID                           # change history, newest first, with each save's message
 convexent model audit $ID --snapshot <audit-id>     # the full spec as it was then
-convexent model restore $ID --snapshot <audit-id>   # roll back to it
+SNAP=$(convexent model get $ID --output json | jq -r .snapshot_id)
+convexent model restore $ID --snapshot <audit-id> --base $SNAP -m "<why>"   # roll back to it
 ```
 
 Don't use `model patch` or `model edit propose/apply`. `patch` is index-based
 JSON Patch and has silently half-applied edits when array positions shifted;
 AI edit is redundant when you are writing the spec yourself. Both are being
 retired.
+
+## 4a. Account memory
+
+Each organization has one **account memory**: a markdown document with five
+headings (About, Models, Lessons, Workarounds, To-dos) that people edit in
+the app and agents edit with the CLI. It is where what an agent learns about
+the account goes, so the next session starts from it.
+
+```bash
+convexent memory show                      # read it first, every session (--section Lessons for one part)
+convexent memory append --section Lessons "Annual-suffixed assumptions are stored annually; use bare ids for monthly costs"
+convexent memory append --section To-dos "Recalibrate trial-to-paid after the December close"
+convexent memory history                   # who saved what, and why
+```
+
+- `append` adds a paragraph to the end of one section and retries by itself
+  if someone saved in between. Its default message is `append: <text>`; give
+  `-m` when the reason isn't obvious from the text.
+- To rewrite more than a line: `convexent memory get > memory.md` (stderr
+  prints `version <n>`), edit, then
+  `convexent memory save memory.md --base <n> -m "<why>"`. Exit 8 means
+  someone saved since: get it again and redo your edit.
+- Keep it short. It is loaded into every session for the account: over about
+  5,000 tokens prints a warning, over 10,000 is refused.
+- Write what will still be true next month. Don't write a session log or
+  anything secret.
+
+**Workarounds.** When you have to work around a gap in Convexent itself (a
+bug, a missing feature, behaviour you had to bend around), record it as a
+workaround so the product team can see it:
+
+```bash
+convexent memory append --workaround "Annual storage rewrite: *_annual ids are stored annually and divided by 12; used bare ids instead"
+convexent memory confirm W-3               # still needed today (updates its Confirmed: date)
+```
+
+Each workaround gets the next id (`W-<n>`) and today's `Written:` and
+`Confirmed:` dates. Tell the user about each one you add. When you come across
+an existing workaround that is still needed, `confirm` it.
+
+Send a workaround to Convexent so the product team sees it, once the user
+agrees (the entry's text leaves the organization):
+
+```bash
+convexent memory share W-3                 # exit 2 "… an owner or admin can turn sharing on" if the org hasn't opted in
+convexent memory unshare W-3               # withdraw it
+convexent known-issues list                # the product gaps Convexent tracks (only for orgs that share)
+```
+
+`memory show` then prints each shared workaround's status, such as
+`W-3 … Fixed in 0.8.0: still needed?`. When a workaround reads "still
+needed?", check whether the fix removes the need. If it does, take the
+workaround out of the memory (`memory get` → edit → `memory save`); if not,
+`confirm` it. Only an owner or admin turns sharing on or off
+(`convexent memory sharing on|off`, or Settings in the app); turning it off
+withdraws everything sent. Don't do it without the user asking.
+
+## 4b. Plan of record
+
+The **plan of record** is the snapshot (named version) reports budget
+against. It can be a snapshot of any active model in the organization; the
+app calls the main model the **Latest View**.
+
+```bash
+convexent model plan-of-record show                          # what is designated, from which model, and the last change
+convexent model plan-of-record mark --label "FY2027 plan of record" --model <plan-model-id> --yes
+convexent model plan-of-record mark --copy <snapshot-id> --yes   # designate an existing snapshot
+convexent model plan-of-record history                       # every change, who made it, and the snapshot before
+```
+
+- **Confirm with a person before `mark` or `clear`.** Name the model, the
+  snapshot and its label, and wait for a yes. `--yes` records that you did;
+  the CLI needs it when it is not run at a terminal.
+- `mark --label` takes a new snapshot of the model now (the Latest View
+  unless `--model`) and designates it. It never changes the model.
+- Never edit, save, or sync actuals into a plan-of-record model. A plan is a
+  frozen budget.
+- To undo a wrong designation: `history` shows the snapshot it replaced;
+  `mark --copy <that id> --yes`, or `clear --yes` if there was none.
 
 ## 5. The spec
 
@@ -306,11 +401,12 @@ no prompt-only create. `--documents` and `--from-extractions` can't be combined.
 | 0 | success | |
 | 1 | general error | read stderr |
 | 3 | not signed in | §3 |
-| 4 | not found | check the id and the org (see below) |
+| 4 | not found (also: no such workaround, or it isn't shared) | check the id and the org (see below) |
 | 5 | permission denied | check `auth status` shows the right org |
 | 6 | invalid input / spec | fix what `validator_results` names |
 | 7 | job failed | `convexent job get <job-id>` |
-| 8 | the model changed since you read it (`save --if-snapshot`/`--if-updated-at`) | get it again, redo the edit, save |
+| 2 | a required flag is missing (`save`/`restore` without `--base` or `-m`, `plan-of-record mark` without `--yes` off a terminal), or the org doesn't share workarounds yet | add what the message names |
+| 8 | someone saved after your base (`model save`/`restore --base`, `memory save --base`) | get it again, redo the edit, save with the new base |
 
 "No ConvexBook matches the given query." means the model doesn't exist **or
 belongs to a different org** than the one you're signed in to. Some commands

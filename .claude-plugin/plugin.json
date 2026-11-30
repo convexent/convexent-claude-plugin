@@ -1,5 +1,5 @@
 {
   "name": "convexent",
-  "description": "The Convexent skill: sign in, edit, validate, save and check Convexent models with the convexent CLI",
-  "version": "2.1.0"
+  "description": "The Convexent skill: sign in, edit, validate, save and check Convexent models, and keep the account memory, with the convexent CLI",
+  "version": "2.2.0"
 }
